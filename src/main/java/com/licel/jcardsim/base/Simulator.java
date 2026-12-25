@@ -236,6 +236,20 @@ public class Simulator implements JavaCardInterface {
     }
 
     /**
+     * Upgrade an applet to a new applet class, keeping the data its
+     * instance saves and restores through the GlobalPlatform Upgrade API
+     * (Amendment H)
+     * @param aid applet aid
+     * @param appletClass new applet class
+     * @see SimulatorRuntime#upgradeLoadFile(AID, LoadFile)
+     */
+    public void upgradeApplet(AID aid, Class<? extends Applet> appletClass) {
+        synchronized (runtime) {
+            runtime.upgradeApplet(aid, requireExtendsApplet(appletClass));
+        }
+    }
+
+    /**
      * Delete an applet
      * @param aid applet aid
      */

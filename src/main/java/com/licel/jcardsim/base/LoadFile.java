@@ -28,7 +28,11 @@ import java.util.List;
  * Represents a LoadFile (a JavaCard package or library).
  */
 public final class LoadFile {
+    /** Package version 1.0, used when no version is given */
+    public static final short DEFAULT_VERSION = 0x0100;
+
     private final AID aid;
+    private final short version;
     private final List<Module> modules;
 
     /**
@@ -39,6 +43,19 @@ public final class LoadFile {
      * @throws java.lang.IllegalArgumentException if <code>modules</code> is empty
      */
     public LoadFile(AID loadFileAID, Module... modules) {
+        this(loadFileAID, DEFAULT_VERSION, modules);
+    }
+
+    /**
+     * Create a LoadFile containing <code>1..*</code> modules (JavaCard applets)
+     * @param loadFileAID AID of the LoadFile (JavaCard Package AID)
+     * @param version package version, major version in the high byte and
+     * minor version in the low byte
+     * @param modules array of modules
+     * @throws java.lang.NullPointerException if any argument is null
+     * @throws java.lang.IllegalArgumentException if <code>modules</code> is empty
+     */
+    public LoadFile(AID loadFileAID, short version, Module... modules) {
         if (loadFileAID == null) {
             throw new NullPointerException("loadFileAID");
         }
@@ -50,6 +67,7 @@ public final class LoadFile {
         }
 
         this.aid = loadFileAID;
+        this.version = version;
         this.modules = Collections.unmodifiableList(Arrays.asList(modules));
     }
 
@@ -67,6 +85,14 @@ public final class LoadFile {
 
     public AID getAid() {
         return aid;
+    }
+
+    /**
+     * @return package version, major version in the high byte and minor
+     * version in the low byte
+     */
+    public short getVersion() {
+        return version;
     }
 
     public List<Module> getModules() {

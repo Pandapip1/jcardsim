@@ -78,7 +78,8 @@ public class PersistentSimulatorRuntime extends SimulatorRuntime {
                 try {
                     try(Input input = new Input(new FileInputStream(appletInstanceFile))) {
                         Applet object = (Applet) kryo.readClassAndObject(input);
-                        applets.put(aid, new ApplicationInstance(aid, object));
+                        AID generatedAID = generatedLoadFileAIDs.get(aid);
+                        applets.put(aid, newApplicationInstance(aid, object, generatedAID, generatedAID));
                     }
                 } catch (Exception ex) {
                     System.err.println(

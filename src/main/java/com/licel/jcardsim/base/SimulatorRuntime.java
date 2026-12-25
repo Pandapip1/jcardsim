@@ -20,6 +20,8 @@ import com.licel.jcardsim.utils.BiConsumer;
 import com.licel.jcardsim.utils.ByteUtil;
 import javacard.framework.*;
 import javacardx.apdu.ExtendedLength;
+import org.globalplatform.upgrade.Element;
+import org.globalplatform.upgrade.OnUpgradeListener;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -72,6 +74,10 @@ public class SimulatorRuntime {
     protected byte transactionDepth = 0;
     /** previousActiveObject */
     protected Object previousActiveObject;
+    /** number of applet instances created so far, gives their installation order */
+    protected long installations = 0;
+    /** ongoing ELF upgrade session or null */
+    protected UpgradeSession upgradeSession;
 
     private boolean legacyMode;
 
@@ -740,12 +746,8 @@ public class SimulatorRuntime {
                 }
 
                 // register applet
-                if (installAID != null) {
-                    applets.put(installAID, new ApplicationInstance(installAID, applet));
-                }
-                else {
-                    applets.put(appletAID, new ApplicationInstance(appletAID, applet));
-                }
+                AID aid = installAID != null ? installAID : appletAID;
+                applets.put(aid, newApplicationInstance(aid, applet, loadFileAID, moduleAID));
             }
         });
 
@@ -772,14 +774,196 @@ public class SimulatorRuntime {
         }
     }
 
+    /**
+     * Create the record of a new applet instance
+     * @param aid applet instance AID
+     * @param applet applet instance
+     * @param loadFileAID AID of the load file the instance was created from
+     * @param moduleAID AID of the module the instance was created from
+     * @return the record
+     */
+    protected ApplicationInstance newApplicationInstance(AID aid, Applet applet, AID loadFileAID, AID moduleAID) {
+        return new ApplicationInstance(aid, applet, loadFileAID, moduleAID, installations++);
+    }
+
+    /**
+     * @return the ongoing ELF upgrade session or null
+     */
+    public UpgradeSession getUpgradeSession() {
+        return upgradeSession;
+    }
+
+    /**
+     * Upgrade an applet loaded with {@link #loadApplet(AID, Class)} to a new
+     * applet class, as an ELF upgrade (GlobalPlatform Card Specification
+     * Amendment H) of its load file.
+     * @param aid applet AID
+     * @param appletClass new applet class
+     */
+    public void upgradeApplet(AID aid, Class<? extends Applet> appletClass) {
+        AID generatedAID = generatedLoadFileAIDs.get(aid);
+        if (generatedAID == null) {
+            throw new SystemException(SystemException.ILLEGAL_AID);
+        }
+        upgradeLoadFile(generatedAID, new LoadFile(generatedAID, generatedAID, appletClass));
+    }
+
+    /**
+     * Upgrade a load file and all applet instances created from it, as an ELF
+     * upgrade (GlobalPlatform Card Specification Amendment H). The instances
+     * implementing {@link OnUpgradeListener} save their data, the old
+     * instances and load file are deleted, the new load file is loaded and an
+     * instance with the same AID is created from the same module of the new
+     * load file for each old instance, then the new instances restore their
+     * data.
+     * @param loadFileAID AID of the load file to upgrade
+     * @param newLoadFile new version of the load file; it must contain every
+     * module the old version has
+     * @throws IllegalArgumentException if the new load file misses a module
+     * @throws IllegalStateException if the upgrade was aborted; if saving
+     * failed the old instances are unchanged, if restoring failed the old
+     * load file was loaded again and its instances restored the saved data
+     */
+    public void upgradeLoadFile(AID loadFileAID, LoadFile newLoadFile) {
+        activateSimulatorRuntimeInstance();
+        LoadFile oldLoadFile = loadFiles.get(loadFileAID);
+        if (oldLoadFile == null) {
+            throw new IllegalArgumentException("LoadFile AID not found " + AIDUtil.toString(loadFileAID));
+        }
+        for (Module module : oldLoadFile.getModules()) {
+            if (newLoadFile.getModule(module.getAid()) == null) {
+                throw new IllegalArgumentException("Module missing in new LoadFile " + AIDUtil.toString(module.getAid()));
+            }
+        }
+        if (!newLoadFile.getAid().equals(loadFileAID)
+                && (loadFiles.containsKey(newLoadFile.getAid()) || applets.containsKey(newLoadFile.getAid()))) {
+            throw new IllegalArgumentException("LoadFile AID already used");
+        }
+
+        List<ApplicationInstance> instances = new ArrayList<ApplicationInstance>();
+        for (ApplicationInstance instance : applets.values()) {
+            if (instance.getLoadFileAID().equals(loadFileAID)) {
+                instances.add(instance);
+            }
+        }
+        Collections.sort(instances, new Comparator<ApplicationInstance>() {
+            public int compare(ApplicationInstance a, ApplicationInstance b) {
+                return Long.compare(a.getInstallation(), b.getInstallation());
+            }
+        });
+
+        upgradeSession = new UpgradeSession(oldLoadFile);
+        try {
+            Element[] roots = new Element[instances.size()];
+            try {
+                for (int i = 0; i < roots.length; i++) {
+                    Applet applet = instances.get(i).getApplet();
+                    if (applet instanceof OnUpgradeListener) {
+                        roots[i] = ((OnUpgradeListener) applet).onSave();
+                    }
+                }
+            } catch (RuntimeException e) {
+                throw new IllegalStateException("onSave failed, upgrade aborted", e);
+            }
+
+            upgradeSession.enter(UpgradeSession.Phase.CLEANUP);
+            for (ApplicationInstance instance : instances) {
+                if (instance.getApplet() instanceof OnUpgradeListener) {
+                    try {
+                        ((OnUpgradeListener) instance.getApplet()).onCleanup();
+                    } catch (RuntimeException e) {
+                        // ignored as required by Amendment H
+                    }
+                }
+            }
+            if (upgradeSession.savesCustomObject(roots)) {
+                throw new IllegalStateException("custom object saved, upgrade aborted");
+            }
+
+            removeInstances(instances);
+            loadFiles.remove(loadFileAID);
+            loadFiles.put(newLoadFile.getAid(), newLoadFile);
+            try {
+                restore(newLoadFile, instances, roots);
+            } catch (RuntimeException e) {
+                removeInstances(instances);
+                loadFiles.remove(newLoadFile.getAid());
+                loadFiles.put(loadFileAID, oldLoadFile);
+                restore(oldLoadFile, instances, roots);
+                throw new IllegalStateException("restore failed, old LoadFile restored", e);
+            }
+        } finally {
+            upgradeSession = null;
+        }
+    }
+
+    private void removeInstances(List<ApplicationInstance> instances) {
+        for (ApplicationInstance instance : instances) {
+            if (applets.remove(instance.getAID()) != null && instance.getAID().equals(currentAID)) {
+                transientMemory.clearOnDeselect();
+                currentAID = null;
+            }
+        }
+    }
+
+    private void restore(LoadFile loadFile, List<ApplicationInstance> instances, Element[] roots) {
+        upgradeSession.enter(UpgradeSession.Phase.INSTALLATION);
+        for (ApplicationInstance instance : instances) {
+            byte[] aid = new byte[instance.getAID().getBytes(new byte[16], (short) 0) + 1];
+            aid[0] = instance.getAID().getBytes(aid, (short) 1);
+            installApplet(loadFile.getAid(), instance.getModuleAID(), instance.getAID(), aid, (short) 0, (byte) aid.length);
+            if (lookupApplet(instance.getAID()) == null) {
+                throw new IllegalStateException("upgraded applet registered with another AID");
+            }
+        }
+
+        upgradeSession.enter(UpgradeSession.Phase.RESTORE);
+        for (int i = 0; i < roots.length; i++) {
+            Applet applet = lookupApplet(instances.get(i).getAID()).getApplet();
+            if (applet instanceof OnUpgradeListener) {
+                ((OnUpgradeListener) applet).onRestore(roots[i]);
+            }
+        }
+
+        upgradeSession.enter(UpgradeSession.Phase.CONSOLIDATION);
+        for (ApplicationInstance instance : instances) {
+            Applet applet = lookupApplet(instance.getAID()).getApplet();
+            if (applet instanceof OnUpgradeListener) {
+                try {
+                    ((OnUpgradeListener) applet).onConsolidate();
+                } catch (RuntimeException e) {
+                    // ignored as required by Amendment H
+                }
+            }
+        }
+    }
+
     /** Represents an Applet instance */
     public static class ApplicationInstance {
         private final AID aid;
         private final Applet applet;
+        private final AID loadFileAID;
+        private final AID moduleAID;
+        private final long installation;
 
-        public ApplicationInstance(AID aid, Applet applet) {
+        public ApplicationInstance(AID aid, Applet applet, AID loadFileAID, AID moduleAID, long installation) {
             this.aid = aid;
             this.applet = applet;
+            this.loadFileAID = loadFileAID;
+            this.moduleAID = moduleAID;
+            this.installation = installation;
+        }
+
+        public AID getLoadFileAID() {
+            return loadFileAID;
+        }
+
+        public AID getModuleAID() {
+            return moduleAID;
+        }
+
+        public long getInstallation() {
+            return installation;
         }
 
         public Applet getApplet(){
