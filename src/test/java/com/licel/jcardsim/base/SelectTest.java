@@ -32,6 +32,35 @@ public class SelectTest extends TestCase {
         }
     }
 
+    private static boolean reSelectingInSelect;
+    private static boolean reSelectingInDeselect;
+    private static boolean reSelectingInProcess;
+
+    private static class ReSelectApplet extends Applet {
+        @SuppressWarnings("unused")
+        public static void install(byte[] bArray, short bOffset, byte bLength) {
+            new ReSelectApplet().register();
+        }
+
+        @Override
+        public boolean select() {
+            reSelectingInSelect = reSelectingApplet();
+            return true;
+        }
+
+        @Override
+        public void deselect() {
+            reSelectingInDeselect = reSelectingApplet();
+        }
+
+        @Override
+        public void process(APDU apdu) throws ISOException {
+            if (selectingApplet()) {
+                reSelectingInProcess = reSelectingApplet();
+            }
+        }
+    }
+
     public SelectTest(String name) {
         super(name);
     }
@@ -118,6 +147,30 @@ public class SelectTest extends TestCase {
         assertEquals(2, result.length);
         assertEquals(ISO7816.SW_APPLET_SELECT_FAILED, Util.getShort(result, (short)0));
         assertTrue(selectedCalled);
+    }
+
+    public void testReSelectingApplet() {
+        AID aid = AIDUtil.create("010203040506070809");
+        AID otherAid = AIDUtil.create("d0000cafe00001");
+        Simulator simulator = new Simulator();
+        simulator.installApplet(aid, ReSelectApplet.class);
+        simulator.installApplet(otherAid, MultiInstanceApplet.class);
+
+        assertTrue(simulator.selectApplet(aid));
+        assertFalse(reSelectingInSelect);
+        assertFalse(reSelectingInProcess);
+
+        assertTrue(simulator.selectApplet(aid));
+        assertTrue(reSelectingInDeselect);
+        assertTrue(reSelectingInSelect);
+        assertTrue(reSelectingInProcess);
+
+        assertTrue(simulator.selectApplet(otherAid));
+        assertFalse(reSelectingInDeselect);
+
+        assertTrue(simulator.selectApplet(aid));
+        assertFalse(reSelectingInSelect);
+        assertFalse(reSelectingInProcess);
     }
 
     public void testApduWithoutSelectedAppletFails() {

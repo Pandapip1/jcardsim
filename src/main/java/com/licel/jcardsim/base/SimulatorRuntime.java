@@ -62,6 +62,8 @@ public class SimulatorRuntime {
     protected short responseBufferSize = 0;
     /** if the applet is currently being selected */
     protected boolean selecting = false;
+    /** if the currently selected applet is being selected again */
+    protected boolean reSelecting = false;
     /** if extended APDUs are used  */
     protected boolean usingExtendedAPDUs = false;
     /** current protocol */
@@ -247,6 +249,15 @@ public class SimulatorRuntime {
     }
 
     /**
+     * Check if the currently selected applet is being selected again
+     * @return true if the applet was deselected just prior to the current
+     * selection of the same applet
+     */
+    public boolean isAppletReSelecting() {
+        return reSelecting;
+    }
+
+    /**
      * Transmit APDU to previous selected applet
      * @param command command apdu
      * @return response apdu
@@ -263,6 +274,7 @@ public class SimulatorRuntime {
                 if (!apduCase.isExtended() && SimulatorRuntime.isAppletSelectionApdu(command)) {
                     AID newAid = this.findAppletForSelectApdu(command, apduCase);
                     if (newAid != null) {
+                        this.reSelecting = newAid.equals(this.currentAID);
                         this.deselect(this.lookupApplet(this.getAID()));
                         this.currentAID = newAid;
                         applet = this.getApplet(this.getAID());
@@ -316,6 +328,7 @@ public class SimulatorRuntime {
                 }
                 finally {
                     this.selecting = false;
+                    this.reSelecting = false;
                     this.resetAPDU(apdu, null, null);
                 }
             }
@@ -339,6 +352,7 @@ public class SimulatorRuntime {
         if (!apduCase.isExtended() && isAppletSelectionApdu(command)) {
             AID newAid = findAppletForSelectApdu(command, apduCase);
             if (newAid != null) {
+                reSelecting = newAid.equals(currentAID);
                 deselect(lookupApplet(getAID()));
                 currentAID = newAid;
                 applet = getApplet(getAID());
@@ -397,6 +411,7 @@ public class SimulatorRuntime {
         }
         finally {
             selecting = false;
+            reSelecting = false;
             resetAPDU(apdu, null, null);
         }
 

@@ -241,5 +241,15 @@ public class AppletProxy {
     protected final boolean selectingApplet() {
         return SimulatorSystem.instance().isAppletSelecting(this);
     }
+
+    /**
+     * This method is used by the applet's <code>process()</code> method or the
+     * <code>select()</code> method or applet's <code>deselect()</code> method to
+     * determine if it itself is being re-selected on this logical channel.
+     * @return <code>true</code> if <code>this</code> applet is being re-selected
+     */
+    protected static boolean reSelectingApplet() {
+        return SimulatorSystem.instance().isAppletReSelecting();
+    }
     
 }
